@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+python-dotenv
+httpx
+groq
+supabase
+streamlit
+pandas
+openpyxl
