@@ -117,7 +117,7 @@ def generate_tally_excel(df: pd.DataFrame) -> bytes:
 
 def main() -> None:
     with st.sidebar:
-        st.title("🚚 Swarm-Zara")
+        st.title("🚚 Swarm")
         st.caption("Fleet Control Center v1.1")
         st.divider()
         st.markdown("**System Status**")
