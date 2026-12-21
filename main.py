@@ -10,8 +10,8 @@ from fastapi.responses import PlainTextResponse
 from postgrest.exceptions import APIError
 
 from ai_engine import build_ledger_json, extract_receipt_data, transcribe_tanglish
-from database import insert_transaction, supabase, upload_receipt
 from whatsapp_api import download_media, send_whatsapp_reply
+from database import get_driver_by_phone, insert_transaction, supabase, upload_receipt
 
 load_dotenv()
 
@@ -48,6 +48,18 @@ async def process_whatsapp_payload(payload: Dict[str, Any]) -> None:
                     msg_id: Optional[str] = msg.get("id")
                     sender: str = msg.get("from", "")
                     msg_type: str = msg.get("type", "")
+
+                    driver = get_driver_by_phone(sender)
+                    if not driver:
+                        logger.warning(f"Unregistered sender blocked: {sender}")
+                        if sender:
+                            await send_whatsapp_reply(
+                                sender,
+                                "⚠️ Number not registered. Ask your fleet manager to add your WhatsApp number in Transport Copilot.",
+                            )
+                        continue
+
+                    operator_id: str = driver["operator_id"]
                     ocr_text = ""
                     driver_claim = ""
                     receipt_url: Optional[str] = None
@@ -73,14 +85,19 @@ async def process_whatsapp_payload(payload: Dict[str, Any]) -> None:
                         continue
 
                     ledger = build_ledger_json(ocr_text=ocr_text, driver_claim=driver_claim)
+                    vehicle_no = ledger.get("vehicle_number", "UNKNOWN")
+                    if vehicle_no == "UNKNOWN" and driver.get("assigned_vehicle"):
+                        vehicle_no = driver["assigned_vehicle"]
+
                     try:
                         insert_transaction(
-                            vehicle_number=ledger.get("vehicle_number", "UNKNOWN"),
+                            vehicle_number=vehicle_no,
                             expense_type=ledger.get("expense_type", "Other"),
                             amount=float(ledger.get("final_amount", 0.0)),
                             fraud_alert=bool(ledger.get("fraud_alert", False)),
                             summary_notes=ledger.get("summary_notes", driver_claim),
                             receipt_url=receipt_url,
+                            operator_id=operator_id,
                             whatsapp_message_id=msg_id,
                         )
                     except APIError as api_err:
@@ -92,13 +109,13 @@ async def process_whatsapp_payload(payload: Dict[str, Any]) -> None:
                     status_flag = "⚠️ Flagged for Audit" if ledger.get("fraud_alert") else "✅ Logged"
                     reply = (
                         f"{status_flag}\n"
-                        f"Vehicle: {ledger.get('vehicle_number')}\n"
+                        f"Vehicle: {vehicle_no}\n"
                         f"Category: {ledger.get('expense_type')}\n"
                         f"Amount: ₹{float(ledger.get('final_amount', 0)):,.2f}"
                     )
                     if sender:
                         await send_whatsapp_reply(sender, reply)
-                    logger.info(f"Processed {msg_type} from {sender}: {ledger}")
+                    logger.info(f"Processed {msg_type} from {sender} (operator={operator_id}): {ledger}")
     except Exception as exc:
         logger.error(f"Pipeline error: {exc}", exc_info=True)
 

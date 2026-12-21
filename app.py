@@ -1,4 +1,9 @@
+import hashlib
+import hmac
 import io
+import re
+from typing import Any, Dict, Optional
+
 import pandas as pd
 import streamlit as st
 from supabase import Client, create_client
@@ -55,11 +60,42 @@ def init_supabase() -> Client:
     return create_client(url, key)
 
 
-def fetch_transactions(supabase: Client) -> pd.DataFrame:
+def verify_password(plain_password: str, stored_hash: str) -> bool:
+    try:
+        salt_hex, dk_hex = stored_hash.split(":", 1)
+        computed = hashlib.pbkdf2_hmac(
+            "sha256",
+            plain_password.encode("utf-8"),
+            bytes.fromhex(salt_hex),
+            100000,
+        ).hex()
+        return hmac.compare_digest(computed, dk_hex)
+    except ValueError:
+        return False
+
+
+def authenticate_operator(supabase: Client, email: str, password: str) -> Optional[Dict[str, Any]]:
+    resp = (
+        supabase.table("operators")
+        .select("id, company_name, login_email, password_hash")
+        .eq("login_email", email.strip().lower())
+        .limit(1)
+        .execute()
+    )
+    if not resp.data:
+        return None
+    op = resp.data[0]
+    if verify_password(password, op["password_hash"]):
+        return {"id": op["id"], "company_name": op["company_name"], "login_email": op["login_email"]}
+    return None
+
+
+def fetch_transactions(supabase: Client, operator_id: str) -> pd.DataFrame:
     try:
         response = (
             supabase.table("trip_transactions")
             .select("*")
+            .eq("operator_id", operator_id)
             .order("created_at", desc=True)
             .execute()
         )
@@ -115,15 +151,71 @@ def generate_tally_excel(df: pd.DataFrame) -> bytes:
     return output.getvalue()
 
 
+def render_login(supabase: Client) -> None:
+    _, center, _ = st.columns([1, 1.2, 1])
+    with center:
+        st.write("")
+        st.write("")
+        with st.container(border=True):
+            st.title("🚛 Transport Copilot")
+            st.caption("Fleet Owner Login")
+            with st.form("login_form"):
+                email = st.text_input("Email")
+                password = st.text_input("Password", type="password")
+                submitted = st.form_submit_button("Sign In", use_container_width=True)
+                if submitted:
+                    operator = authenticate_operator(supabase, email, password)
+                    if operator:
+                        st.session_state["operator"] = operator
+                        st.rerun()
+                    else:
+                        st.error("Invalid email or password.")
+
+
 def main() -> None:
+    supabase = init_supabase()
+
+    if "operator" not in st.session_state:
+        render_login(supabase)
+        return
+
+    operator = st.session_state["operator"]
+    operator_id: str = operator["id"]
+
     with st.sidebar:
-        st.title("🚚 Swarm")
-        st.caption("Fleet Control Center v1.1")
+        st.title("🚚 Swarm-Zara")
+        st.caption(f"{operator['company_name']}")
         st.divider()
         st.markdown("**System Status**")
         st.success("🟢 Supabase Connected")
         st.success("🟢 Meta WhatsApp API Live")
         st.divider()
+
+        with st.expander("➕ Register Driver", expanded=False):
+            with st.form("add_driver_form", clear_on_submit=True):
+                d_name = st.text_input("Driver Name")
+                d_phone = st.text_input("WhatsApp No (e.g. 919876543210)")
+                d_veh = st.text_input("Default Vehicle (e.g. TN32AB1234)")
+                if st.form_submit_button("Add Driver", use_container_width=True):
+                    clean_phone = re.sub(r"\D", "", d_phone)
+                    if not clean_phone:
+                        st.error("Enter a valid WhatsApp number.")
+                    else:
+                        try:
+                            supabase.table("drivers").insert({
+                                "operator_id": operator_id,
+                                "phone_number": clean_phone,
+                                "driver_name": d_name.strip() or None,
+                                "assigned_vehicle": d_veh.strip().upper() or None,
+                            }).execute()
+                            st.success(f"Registered {clean_phone}")
+                        except Exception as exc:
+                            st.error(f"Could not add driver: {exc}")
+
+        st.divider()
+        if st.button("🚪 Logout", use_container_width=True):
+            del st.session_state["operator"]
+            st.rerun()
 
     st.title("🚛 Live Fleet Ledger")
     st.markdown(
@@ -133,11 +225,10 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    supabase = init_supabase()
-    df = fetch_transactions(supabase)
+    df = fetch_transactions(supabase, operator_id)
 
     if df.empty:
-        st.info("No transaction data detected. Awaiting webhooks.")
+        st.info("No transaction data detected for this fleet yet. Awaiting driver WhatsApp messages.")
         return
 
     total_spend = df["amount"].sum()
