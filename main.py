@@ -7,9 +7,10 @@ from typing import Any, Dict, Optional
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
+from postgrest.exceptions import APIError
 
 from ai_engine import build_ledger_json, extract_receipt_data, transcribe_tanglish
-from database import insert_transaction, upload_receipt
+from database import insert_transaction, supabase, upload_receipt
 from whatsapp_api import download_media, send_whatsapp_reply
 
 load_dotenv()
@@ -44,6 +45,7 @@ async def process_whatsapp_payload(payload: Dict[str, Any]) -> None:
             for change in entry.get("changes", []):
                 messages = change.get("value", {}).get("messages", [])
                 for msg in messages:
+                    msg_id: Optional[str] = msg.get("id")
                     sender: str = msg.get("from", "")
                     msg_type: str = msg.get("type", "")
                     ocr_text = ""
@@ -71,14 +73,21 @@ async def process_whatsapp_payload(payload: Dict[str, Any]) -> None:
                         continue
 
                     ledger = build_ledger_json(ocr_text=ocr_text, driver_claim=driver_claim)
-                    insert_transaction(
-                        vehicle_number=ledger.get("vehicle_number", "UNKNOWN"),
-                        expense_type=ledger.get("expense_type", "Other"),
-                        amount=float(ledger.get("final_amount", 0.0)),
-                        fraud_alert=bool(ledger.get("fraud_alert", False)),
-                        summary_notes=ledger.get("summary_notes", driver_claim),
-                        receipt_url=receipt_url,
-                    )
+                    try:
+                        insert_transaction(
+                            vehicle_number=ledger.get("vehicle_number", "UNKNOWN"),
+                            expense_type=ledger.get("expense_type", "Other"),
+                            amount=float(ledger.get("final_amount", 0.0)),
+                            fraud_alert=bool(ledger.get("fraud_alert", False)),
+                            summary_notes=ledger.get("summary_notes", driver_claim),
+                            receipt_url=receipt_url,
+                            whatsapp_message_id=msg_id,
+                        )
+                    except APIError as api_err:
+                        if getattr(api_err, "code", None) == "23505":
+                            logger.info(f"Duplicate webhook skipped: {msg_id}")
+                            continue
+                        raise
 
                     status_flag = "⚠️ Flagged for Audit" if ledger.get("fraud_alert") else "✅ Logged"
                     reply = (
@@ -119,3 +128,13 @@ async def receive_webhook(
     payload = await request.json()
     background_tasks.add_task(process_whatsapp_payload, payload)
     return {"status": "received"}
+
+
+@app.api_route("/health", methods=["GET", "HEAD"])
+async def health_check() -> Dict[str, str]:
+    try:
+        supabase.table("trip_transactions").select("id").limit(1).execute()
+        return {"status": "ok"}
+    except Exception as exc:
+        logger.error(f"Health check failed: {exc}")
+        raise HTTPException(status_code=503, detail="Database unreachable")

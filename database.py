@@ -36,6 +36,7 @@ def insert_transaction(
     summary_notes: str,
     receipt_url: Optional[str] = None,
     operator_id: Optional[str] = None,
+    whatsapp_message_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     op_id = operator_id or DEFAULT_OPERATOR_ID
     if not op_id:
@@ -48,6 +49,7 @@ def insert_transaction(
         "fraud_alert": fraud_alert,
         "summary_notes": summary_notes,
         "receipt_url": receipt_url,
+        "whatsapp_message_id": whatsapp_message_id,
     }
     response = supabase.table("trip_transactions").insert(record).execute()
     return response.data[0] if response.data else record
