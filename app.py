@@ -17,8 +17,15 @@ st.set_page_config(
 
 st.markdown("""
     <style>
-    [data-testid="stToolbar"] { display: none !important; }
+    [data-testid="stAppDeployButton"] { display: none !important; }
+    [data-testid="stMainMenu"] { display: none !important; }
     [data-testid="stHeader"] { background-color: transparent !important; }
+    [data-testid="stExpandSidebarButton"],
+    [data-testid="collapsedControl"] {
+        color: #f8fafc !important;
+        visibility: visible !important;
+        display: flex !important;
+    }
     #MainMenu { display: none !important; }
     footer { display: none !important; }
 
@@ -183,7 +190,7 @@ def main() -> None:
     operator_id: str = operator["id"]
 
     with st.sidebar:
-        st.title("🚚 Swarm-Zara")
+        st.title("🚚 Swarm")
         st.caption(f"{operator['company_name']}")
         st.divider()
         st.markdown("**System Status**")
@@ -194,12 +201,14 @@ def main() -> None:
         with st.expander("➕ Register Driver", expanded=False):
             with st.form("add_driver_form", clear_on_submit=True):
                 d_name = st.text_input("Driver Name")
-                d_phone = st.text_input("WhatsApp No (e.g. 919876543210)")
+                d_phone = st.text_input("WhatsApp No (e.g. 9876543210)")
                 d_veh = st.text_input("Default Vehicle (e.g. TN32AB1234)")
                 if st.form_submit_button("Add Driver", use_container_width=True):
                     clean_phone = re.sub(r"\D", "", d_phone)
-                    if not clean_phone:
-                        st.error("Enter a valid WhatsApp number.")
+                    if len(clean_phone) == 10:
+                        clean_phone = f"91{clean_phone}"
+                    if len(clean_phone) < 11:
+                        st.error("Enter a valid 10-digit or country-coded WhatsApp number.")
                     else:
                         try:
                             supabase.table("drivers").insert({
@@ -302,7 +311,7 @@ def main() -> None:
                 st.markdown("### 🎙️ Tanglish Audio Extraction")
                 st.info(tx_data.get("summary_notes", "No audio transcript notes available."))
                 st.metric(label="Extracted Value", value=f"₹{tx_data.get('amount', 0):,.2f}")
-                if tx_data.get("fraud_alert") is True:
+                if bool(tx_data.get("fraud_alert")):
                     st.error("🚨 FRAUD ALERT: Detected divergence between physical receipt and driver's audio report.")
                 else:
                     st.success("✅ Verification Passed: AI extraction matches reported data.")
