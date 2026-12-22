@@ -179,6 +179,100 @@ def render_login(supabase: Client) -> None:
                         st.error("Invalid email or password.")
 
 
+@st.fragment(run_every="10s")
+def render_live_ledger(supabase: Client, operator_id: str) -> None:
+    df = fetch_transactions(supabase, operator_id)
+
+    if df.empty:
+        st.info("No transaction data detected for this fleet yet. Awaiting driver WhatsApp messages.")
+        return
+
+    total_spend = df["amount"].sum()
+    total_tx = len(df)
+    fraud_count = df["fraud_alert"].eq(True).sum() if "fraud_alert" in df.columns else 0
+
+    kpi1, kpi2, kpi3 = st.columns(3)
+
+    with kpi1:
+        with st.container(border=True):
+            st.metric(label="💰 Total Fleet Expenses", value=f"₹{total_spend:,.2f}")
+    with kpi2:
+        with st.container(border=True):
+            st.metric(label="📊 Processed Transactions", value=f"{total_tx}")
+    with kpi3:
+        with st.container(border=True):
+            st.metric(
+                label="🚨 Active Fraud Alerts",
+                value=f"{fraud_count}",
+                delta=f"{fraud_count} requires audit" if fraud_count > 0 else "Clear",
+                delta_color="inverse" if fraud_count > 0 else "off",
+            )
+
+    st.write("")
+    hdr_col, btn_col = st.columns([3, 1])
+    with hdr_col:
+        st.subheader("Recent Extractions")
+    with btn_col:
+        st.download_button(
+            label="📥 Export Tally Excel",
+            data=generate_tally_excel(df),
+            file_name="transport_copilot_ledger.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+
+    st.dataframe(
+        df,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "id": st.column_config.TextColumn("Transaction ID", width="small"),
+            "operator_id": None,
+            "whatsapp_message_id": None,
+            "vehicle_number": st.column_config.TextColumn("🚀 Vehicle Asset"),
+            "expense_type": st.column_config.TextColumn("Category"),
+            "amount": st.column_config.NumberColumn("Amount", format="₹%d"),
+            "fraud_alert": st.column_config.CheckboxColumn("⚠️ Anomaly Flag"),
+            "summary_notes": st.column_config.TextColumn("NLP Transcript Notes"),
+            "created_at": st.column_config.DatetimeColumn("Timestamp", format="DD MMM YYYY, HH:mm"),
+        },
+    )
+
+    st.divider()
+    st.subheader("Deep-Dive Audit Interface")
+
+    tx_options = df["id"].astype(str) + " | " + df["vehicle_number"]
+    selected_tx = st.selectbox(
+        "Select a transaction ID to cross-reference AI extraction against raw evidence:",
+        tx_options,
+        index=0,
+    )
+
+    if selected_tx:
+        tx_id = selected_tx.split(" | ")[0]
+        tx_data = df[df["id"].astype(str) == tx_id].iloc[0]
+
+        with st.container(border=True):
+            col1, col2 = st.columns(2)
+
+            with col1:
+                st.markdown("### 🎙️ Tanglish Audio Extraction")
+                st.info(tx_data.get("summary_notes", "No audio transcript notes available."))
+                st.metric(label="Extracted Value", value=f"₹{tx_data.get('amount', 0):,.2f}")
+                if bool(tx_data.get("fraud_alert")):
+                    st.error("🚨 FRAUD ALERT: Detected divergence between physical receipt and driver's audio report.")
+                else:
+                    st.success("✅ Verification Passed: AI extraction matches reported data.")
+
+            with col2:
+                st.markdown("### 🧾 Physical Evidence")
+                receipt_url = tx_data.get("receipt_url")
+                if pd.notna(receipt_url) and receipt_url:
+                    st.image(receipt_url, caption="Source Document", use_container_width=True)
+                else:
+                    st.info("No physical receipt uploaded for this transaction.")
+
+
 def main() -> None:
     supabase = init_supabase()
 
@@ -241,95 +335,7 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    df = fetch_transactions(supabase, operator_id)
-
-    if df.empty:
-        st.info("No transaction data detected for this fleet yet. Awaiting driver WhatsApp messages.")
-        return
-
-    total_spend = df["amount"].sum()
-    total_tx = len(df)
-    fraud_count = df["fraud_alert"].eq(True).sum() if "fraud_alert" in df.columns else 0
-
-    kpi1, kpi2, kpi3 = st.columns(3)
-
-    with kpi1:
-        with st.container(border=True):
-            st.metric(label="💰 Total Fleet Expenses", value=f"₹{total_spend:,.2f}")
-    with kpi2:
-        with st.container(border=True):
-            st.metric(label="📊 Processed Transactions", value=f"{total_tx}")
-    with kpi3:
-        with st.container(border=True):
-            st.metric(
-                label="🚨 Active Fraud Alerts",
-                value=f"{fraud_count}",
-                delta=f"{fraud_count} requires audit" if fraud_count > 0 else "Clear",
-                delta_color="inverse" if fraud_count > 0 else "off",
-            )
-
-    st.write("")
-    hdr_col, btn_col = st.columns([3, 1])
-    with hdr_col:
-        st.subheader("Recent Extractions")
-    with btn_col:
-        st.download_button(
-            label="📥 Export Tally Excel",
-            data=generate_tally_excel(df),
-            file_name="transport_copilot_ledger.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
-        )
-
-    st.dataframe(
-        df,
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "id": st.column_config.TextColumn("Transaction ID", width="small"),
-            "operator_id": None,
-            "vehicle_number": st.column_config.TextColumn("🚀 Vehicle Asset"),
-            "expense_type": st.column_config.TextColumn("Category"),
-            "amount": st.column_config.NumberColumn("Amount", format="₹%d"),
-            "fraud_alert": st.column_config.CheckboxColumn("⚠️ Anomaly Flag"),
-            "summary_notes": st.column_config.TextColumn("NLP Transcript Notes"),
-            "created_at": st.column_config.DatetimeColumn("Timestamp", format="DD MMM YYYY, HH:mm"),
-        },
-    )
-
-    st.divider()
-    st.subheader("Deep-Dive Audit Interface")
-
-    tx_options = df["id"].astype(str) + " | " + df["vehicle_number"]
-    selected_tx = st.selectbox(
-        "Select a transaction ID to cross-reference AI extraction against raw evidence:",
-        tx_options,
-        index=0,
-    )
-
-    if selected_tx:
-        tx_id = selected_tx.split(" | ")[0]
-        tx_data = df[df["id"].astype(str) == tx_id].iloc[0]
-
-        with st.container(border=True):
-            col1, col2 = st.columns(2)
-
-            with col1:
-                st.markdown("### 🎙️ Tanglish Audio Extraction")
-                st.info(tx_data.get("summary_notes", "No audio transcript notes available."))
-                st.metric(label="Extracted Value", value=f"₹{tx_data.get('amount', 0):,.2f}")
-                if bool(tx_data.get("fraud_alert")):
-                    st.error("🚨 FRAUD ALERT: Detected divergence between physical receipt and driver's audio report.")
-                else:
-                    st.success("✅ Verification Passed: AI extraction matches reported data.")
-
-            with col2:
-                st.markdown("### 🧾 Physical Evidence")
-                receipt_url = tx_data.get("receipt_url")
-                if pd.notna(receipt_url) and receipt_url:
-                    st.image(receipt_url, caption="Source Document", use_container_width=True)
-                else:
-                    st.info("No physical receipt uploaded for this transaction.")
+    render_live_ledger(supabase, operator_id)
 
 
 if __name__ == "__main__":
