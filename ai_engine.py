@@ -2,7 +2,8 @@ import base64
 import json
 import os
 import re
-from typing import Any, Dict
+from typing import Any, Dict, List
+
 from dotenv import load_dotenv
 from groq import Groq
 
@@ -37,6 +38,7 @@ def transcribe_tanglish(audio_bytes: bytes, filename: str = "voice.ogg") -> str:
     )
     return tx.text
 
+
 def normalize_vehicle_number(raw_plate: str) -> str:
     if not raw_plate:
         return "UNKNOWN"
@@ -47,43 +49,49 @@ def normalize_vehicle_number(raw_plate: str) -> str:
     return cleaned
 
 
-def build_ledger_json(ocr_text: str = "", driver_claim: str = "") -> Dict[str, Any]:
-    prompt = f"""
-    OCR Text (Truth from Receipt): {ocr_text or "None"}
-    Driver Claim (Voice/Text): {driver_claim or "None"}
+def build_ledger_json(ocr_text: str = "", driver_claim: str = "") -> List[Dict[str, Any]]:
+    system_prompt = """
+You are a strict fleet accounting extractor for Indian lorry operations.
+Extract ALL distinct expenses mentioned in the driver's claim and/or receipt OCR.
+If a message mentions multiple expenses (e.g., "diesel 4000 and puncher 1500"), split them into SEPARATE objects in the "expenses" array. Never sum different expense categories together.
 
-    Tanglish Number Glossary:
-    - nooru = 100, irunooru = 200, munnooru = 300, nanooru = 400, ainooru = 500
-    - ettnooru = 800, ennooru = 800
-    - aayiram = 1000, rendayiram = 2000, moonayiram = 3000
-    - naalayiram = 4000, naalayarathi ettnooru = 4800, pathayiram = 10000
+Allowed expense_type values: "Diesel", "Petrol", "Toll", "Repair", "Bata", "Loading", "Other".
+If receipt OCR amount and driver claim amount conflict for the same item, set "fraud_alert": true and use the receipt OCR amount as "final_amount".
 
-    Return strict JSON:
-    1. Extract vehicle_number (uppercase, no spaces, fix OCR state-code typos like IN32 -> TN32; use "UNKNOWN" if missing) and expense_type (e.g., "Diesel", "Toll", "Repair", "Bata", "Other").
-    2. Extract amount_receipt_ocr (float, 0.0 if no receipt) and amount_claimed (float, 0.0 if no claim).
-    3. Set final_amount to amount_receipt_ocr if > 0 else amount_claimed.
-    4. Set fraud_alert to true ONLY if both amounts > 0 and amount_claimed > amount_receipt_ocr.
-    5. Provide a concise summary_notes string.
-
-    {{
-      "vehicle_number": "string",
-      "expense_type": "string",
-      "amount_receipt_ocr": 0.0,
-      "amount_claimed": 0.0,
-      "final_amount": 0.0,
+Return ONLY valid JSON matching this exact schema:
+{
+  "expenses": [
+    {
+      "vehicle_number": "TN32AB1234 or UNKNOWN",
+      "expense_type": "Diesel",
+      "final_amount": 4000.0,
       "fraud_alert": false,
-      "summary_notes": "string"
-    }}
-    """
-    res = client.chat.completions.create(
-        model="qwen/qwen3.8-27b",
-        messages=[
-            {"role": "system", "content": "You are a bilingual fleet fraud auditor. Output valid JSON only."},
-            {"role": "user", "content": prompt},
-        ],
-        response_format={"type": "json_object"},
+      "summary_notes": "Short clean note"
+    }
+  ]
+}
+"""
+    user_content = f"Receipt OCR:\n{ocr_text or 'None'}\n\nDriver Claim:\n{driver_claim or 'None'}"
+
+    completion = client.chat.completions.create(
+        model="llama-3.3-70b-versatile",
         temperature=0.0,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": system_prompt.strip()},
+            {"role": "user", "content": user_content},
+        ],
     )
-    data = json.loads(res.choices[0].message.content)
-    data["vehicle_number"] = normalize_vehicle_number(str(data.get("vehicle_number", "")))
-    return data
+
+    raw = completion.choices[0].message.content or "{}"
+    parsed = json.loads(raw)
+    expenses = parsed.get("expenses", [])
+    if isinstance(expenses, dict):
+        expenses = [expenses]
+    if not isinstance(expenses, list):
+        return []
+
+    for item in expenses:
+        if isinstance(item, dict):
+            item["vehicle_number"] = normalize_vehicle_number(str(item.get("vehicle_number", "UNKNOWN")))
+    return expenses
