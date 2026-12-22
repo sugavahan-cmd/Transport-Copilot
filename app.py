@@ -226,7 +226,14 @@ def main() -> None:
             del st.session_state["operator"]
             st.rerun()
 
-    st.title("🚛 Live Fleet Ledger")
+    title_col, refresh_col = st.columns([5, 1])
+    with title_col:
+        st.title("🚛 Live Fleet Ledger")
+    with refresh_col:
+        st.write("")
+        if st.button("🔄 Refresh", use_container_width=True):
+            st.rerun()
+
     st.markdown(
         '<p style="color: #94a3b8; font-size: 1.05rem; margin-top: -10px; margin-bottom: 20px;">'
         "Monitor live NLP extractions, audit driver receipts, and flag financial discrepancies."
