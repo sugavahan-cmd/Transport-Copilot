@@ -74,7 +74,7 @@ Return ONLY valid JSON matching this exact schema:
     user_content = f"Receipt OCR:\n{ocr_text or 'None'}\n\nDriver Claim:\n{driver_claim or 'None'}"
 
     completion = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
+        model="openai/gpt-oss-20b",
         temperature=0.0,
         response_format={"type": "json_object"},
         messages=[
